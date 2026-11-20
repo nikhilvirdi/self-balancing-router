@@ -54,6 +54,9 @@ func TestBanditTracePreservesSelectionAndFeedback(t *testing.T) {
 				if decision.Reason != reason || len(decision.Arms) == 0 {
 					t.Fatalf("step %d decision = %+v", i, decision)
 				}
+				if !slices.Equal(decision.Eligible, []string{"a", "b"}) {
+					t.Fatalf("step %d eligible = %v, want [a b]", i, decision.Eligible)
+				}
 				o := newTestObservation(got.ID, now, 100*time.Millisecond, UpstreamResponse, http.StatusOK)
 				plainFeedback.observe(o)
 				reward, applied := probe.applyFeedback(o)
@@ -87,6 +90,27 @@ func TestBanditTracePreservesSelectionAndFeedback(t *testing.T) {
 				s.RequestID != f.RequestID || s.RequestID != c.RequestID || !f.Feedback.Applied ||
 				f.Feedback.AgeNS < c.DurationNS || f.Feedback.Reward <= 0 {
 				t.Fatalf("uncorrelated decision/feedback: %+v %+v %+v", s, f, c)
+			}
+		})
+	}
+}
+
+func TestBanditTraceEligibleBeforeColdReturn(t *testing.T) {
+	backends := []Backend{{ID: "a"}, {ID: "b", Health: Healthy}, {ID: "c", Health: Unhealthy}}
+	for _, name := range []config.ProxyPolicy{config.PolicyUCB1, config.PolicySlidingWindowUCB, config.PolicyDiscountedUCB, config.PolicySlidingWindowUCBPending} {
+		t.Run(string(name), func(t *testing.T) {
+			cfg := config.ProxyConfig{Policy: name, MABLatencyScale: time.Second, MABSWWindow: 3, MABDiscountFactor: .99, MABPendingPenalty: .05}
+			policy, err := newRoutingPolicy(cfg, backends, newRequestTracker(backends))
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := policy.(interface {
+				selectDiagnostic([]Backend, *telemetry.BanditDecision) (Backend, bool)
+			})
+			var trace telemetry.BanditDecision
+			selected, ok := probe.selectDiagnostic(append(slices.Clone(backends), Backend{ID: "missing"}), &trace)
+			if !ok || selected.ID != "a" || len(trace.Arms) != 1 || !slices.Equal(trace.Eligible, []string{"a", "b"}) {
+				t.Fatalf("selection = %+v, %t; trace = %+v", selected, ok, trace)
 			}
 		})
 	}

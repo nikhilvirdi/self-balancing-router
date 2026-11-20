@@ -68,6 +68,10 @@ func (p *banditPolicy[S]) selectDiagnostic(candidates []Backend, trace *telemetr
 		if algorithm, ok := p.algorithm.(interface {
 			selectDiagnostic([]banditArm[S], *telemetry.BanditDecision) (Backend, bool)
 		}); ok {
+			trace.Eligible = make([]string, len(eligible))
+			for i, arm := range eligible {
+				trace.Eligible[i] = arm.Backend.ID
+			}
 			return algorithm.selectDiagnostic(eligible, trace)
 		}
 	}
