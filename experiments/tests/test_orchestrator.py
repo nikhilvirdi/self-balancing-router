@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from experiments.orchestrator.admin import AdminClient, EventExecutionRecord
-from experiments.orchestrator.cli import parse_admin_ports
+from experiments.orchestrator.cli import build_parser, parse_admin_ports
 from experiments.orchestrator.config import (
     DEFAULT_ADMIN_PORTS,
     DEFAULT_PROXY_PORT,
@@ -197,6 +197,27 @@ class TestExperimentOrchestrator(unittest.TestCase):
             normalize_policy("unsupported-policy-name")
 
     # 3. Command construction
+    def test_comparator_policy_registration(self):
+        for policy in ("sliding-window-mean-pending", "full-scan-peak-ewma"):
+            with self.subTest(policy=policy):
+                args = build_parser().parse_args(["--policy", policy])
+                cfg = ExperimentConfig(
+                    scenario=load_scenario("scenario_1_homogeneous"), routing_policy=args.policy,
+                    dry_run=True, mab_pending_penalty=0, mab_sw_window=17,
+                    mab_latency_scale="250ms", peak_ewma_decay="8s", peak_ewma_initial_rtt="7ms",
+                )
+                cfg.validate(check_ports=False)
+                self.assertEqual(cfg.get_proxy_policy_env(), {
+                    "SBR_PROXY_POLICY": policy, "SBR_PROXY_MAB_PENDING_PENALTY": "0",
+                    "SBR_PROXY_MAB_SW_WINDOW": "17", "SBR_PROXY_MAB_LATENCY_SCALE": "250ms",
+                    "SBR_PROXY_PEAK_EWMA_DECAY": "8s", "SBR_PROXY_PEAK_EWMA_INITIAL_RTT": "7ms",
+                })
+                command, _ = K6Runner(repo_root=resolve_repo_root()).build_command(
+                    scenario_id="scenario_1_homogeneous", proxy_port=8080, policy=policy,
+                    summary_output_path=Path(self.test_dir) / "summary.json", sync_url="", method="local",
+                )
+                self.assertIn("SBR_PROXY_POLICY=" + policy, command)
+
     def test_command_construction(self):
         runner = K6Runner(repo_root=resolve_repo_root(), exec_mode="auto")
         summary_path = Path(self.test_dir) / "k6-summary.json"

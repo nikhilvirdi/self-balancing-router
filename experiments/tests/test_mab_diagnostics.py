@@ -5,7 +5,7 @@ from sys import float_info
 import unittest
 
 from experiments.analysis.mab_diagnostics import (
-    BACKENDS, PENDING_POLICY, check_bandit, feedback_reward, phase, prior_feedback_mass, queue_by_burst, replay_settings, selection_winner,
+    BACKENDS, PENDING_POLICY, MEAN_PENDING_POLICY, check_bandit, feedback_reward, phase, prior_feedback_mass, queue_by_burst, replay_settings, selection_winner,
 )
 
 
@@ -14,7 +14,7 @@ def arm(backend, score=0, observed=False):
             "mean_reward": .5 if observed else 0, "effective_count": int(observed)}
 
 
-def pending_history(samples, window_size=1000, scale_ms=100, eligible=None):
+def pending_history(samples, window_size=1000, scale_ms=100, eligible=None, mean_only=False):
     """Build serial decision records from retained source rewards, without rolling sums."""
     backends = list(dict.fromkeys(backend for backend, _, _ in samples))
     history, rows = [], []
@@ -26,7 +26,7 @@ def pending_history(samples, window_size=1000, scale_ms=100, eligible=None):
             values = [reward for b, reward in history if b == candidate]
             count = len(values)
             mean = fsum(values)/count if count else 0
-            score = mean + sqrt(2*log(max(1, len(history)))/count) if count else 0
+            score = mean if mean_only else mean + sqrt(2*log(max(1, len(history)))/count) if count else 0
             arms.append({"backend_id": candidate, "effective_count": count, "mean_reward": mean,
                          "score": score, "observed": bool(count),
                          "pending": {"count": 0, "penalty": 0, "adjusted_score": score}})
@@ -35,7 +35,9 @@ def pending_history(samples, window_size=1000, scale_ms=100, eligible=None):
         selected = {"backend_id": backend, "request_id": str(i+1),
                     "in_flight": [{"BackendID": b, "Count": 0} for b in backends],
                     "bandit": {"order": order, "eligible": candidates, "arms": arms,
-                               "reason": "cold_no_pending" if not arms[-1]["observed"] else "maximum_ucb"}}
+                               "reason": "cold_no_pending" if not arms[-1]["observed"] else "maximum_mean" if mean_only else "maximum_ucb"}}
+        if mean_only:
+            selected["bandit"]["exploration_bonus"] = 0
         completed = {"request_id": str(i+1), "backend_id": backend, "status": status,
                      "outcome": "upstream_response", "duration_ns": duration}
         reward = feedback_reward(completed, scale_ms)
@@ -47,6 +49,35 @@ def pending_history(samples, window_size=1000, scale_ms=100, eligible=None):
 
 
 class BanditDiagnosticTest(unittest.TestCase):
+    def test_mean_pending_replay_and_rejection(self):
+        samples = [("a", 0, 200), ("b", 1_000_000_000, 200), ("a", 0, 503),
+                   ("b", 0, 200), ("b", 0, 200), ("a", 0, 200)]
+        rows, backends = pending_history(samples, window_size=2, mean_only=True)
+        check_bandit(rows, MEAN_PENDING_POLICY, 100, window_size=2,
+                     pending_penalty=.05, backend_ids=backends)
+        for field, value in (("exploration_bonus", None), ("exploration_bonus", 1),
+                             ("reason", "maximum_ucb")):
+            corrupt = deepcopy(rows)
+            corrupt[2][1]["bandit"][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                check_bandit(corrupt, MEAN_PENDING_POLICY, 100, window_size=2,
+                             pending_penalty=.05, backend_ids=backends)
+        corrupt = deepcopy(rows)
+        corrupt[2][1]["bandit"]["arms"][0]["score"] += 1
+        with self.assertRaises(ValueError):
+            check_bandit(corrupt, MEAN_PENDING_POLICY, 100, window_size=2,
+                         pending_penalty=.05, backend_ids=backends)
+        settings = {"routing_policy": MEAN_PENDING_POLICY, "configuration": {
+            "policy_configuration": {"SBR_PROXY_MAB_PENDING_PENALTY": "0",
+                                     "SBR_PROXY_MAB_SW_WINDOW": "2"}}}
+        self.assertEqual(replay_settings(settings), (100, 2, 0))
+        decision = {"eligible": ["a", "b"], "arms": [
+            {"backend_id": b, "score": mean, "effective_count": 1, "mean_reward": mean, "observed": True, "pending": {
+                "count": 0, "penalty": 0, "adjusted_score": mean}}
+            for b, mean in (("a", .9), ("b", .5))]}
+        self.assertEqual(selection_winner(decision, {"a": 0, "b": 0}, 0, mean_only=True),
+                         ("a", "maximum_mean"))
+
     def test_pending_scores_negative_ties_and_overflow(self):
         for coefficient, loads, means, winner in (
             (.05, (3, 0), (.85, .65), "a"),

@@ -20,7 +20,9 @@ from ..validate_scenarios import parse_go_duration
 from .data import POLICY_DEFAULTS, require
 
 PENDING_POLICY = "sliding-window-ucb-pending"
-MAB = ("ucb1", "sliding-window-ucb", "discounted-ucb", PENDING_POLICY)
+MEAN_PENDING_POLICY = "sliding-window-mean-pending"
+PENDING_POLICIES = (PENDING_POLICY, MEAN_PENDING_POLICY)
+MAB = ("ucb1", "sliding-window-ucb", "discounted-ucb", *PENDING_POLICIES)
 BURST_LENGTH = 8
 
 
@@ -37,7 +39,7 @@ def feedback_reward(completion, scale_ms, upstream_status=None):
     return None
 
 
-def selection_winner(decision, pending, pending_penalty=None, replayed_scores=None):
+def selection_winner(decision, pending, pending_penalty=None, replayed_scores=None, mean_only=False):
     """Check the recorded candidates using the same precedence as the selector."""
     arms = decision["arms"]
     require(arms and len({arm["backend_id"] for arm in arms}) == len(arms), "Duplicate or missing decision arm")
@@ -81,26 +83,29 @@ def selection_winner(decision, pending, pending_penalty=None, replayed_scores=No
             delta = pending_penalty * (pending[arm["backend_id"]]-pending[best["backend_id"]])
             if scores[arm["backend_id"]]-scores[best["backend_id"]] > delta:
                 best = arm
-        return best["backend_id"], "maximum_ucb"
+        return best["backend_id"], "maximum_mean" if mean_only else "maximum_ucb"
     return min(cold, key=lambda arm: pending[arm["backend_id"]])["backend_id"], "cold_least_pending"
 
 
 def check_bandit(selections, policy, scale_ms, window_size=1000, pending_penalty=None, backend_ids=BACKENDS):
     require(policy in MAB and isfinite(scale_ms) and scale_ms > 0 and
             type(window_size) is int and window_size > 0, "Invalid replay configuration")
-    if policy == PENDING_POLICY:
+    if policy in PENDING_POLICIES:
         require(pending_penalty is not None and isfinite(pending_penalty) and pending_penalty >= 0,
                 "Missing or invalid configured pending penalty")
     transitions = []
     request_ids = set()
     for _, selected, trace in selections:
         decision = selected["bandit"]
+        if policy == MEAN_PENDING_POLICY:
+            require(type(decision.get("exploration_bonus")) in (int, float) and decision["exploration_bonus"] == 0,
+                    "Mean-only exploration contribution must be explicitly zero")
         applied = trace["bandit_feedback"][1]
         feedback = applied["feedback"]
         completed = trace["request_completed"][1]
         require(applied["backend_id"] == selected["backend_id"] and decision["order"] < feedback["order"]
                 and feedback["age_ns"] >= completed["duration_ns"], "Invalid selection-feedback correlation")
-        if policy == PENDING_POLICY:
+        if policy in PENDING_POLICIES:
             require(type(feedback["upstream_status"]) is int and
                     (feedback["upstream_status"] == 0 or 100 <= feedback["upstream_status"] <= 599) and
                     type(feedback["applied"]) is bool and
@@ -126,7 +131,7 @@ def check_bandit(selections, policy, scale_ms, window_size=1000, pending_penalty
         require(feedback["applied"] == (expected is not None) and (
             not feedback["applied"] or isclose(feedback["reward"], expected, rel_tol=1e-12)
         ), "Feedback eligibility or reward differs from source rule")
-        reward = expected if policy == PENDING_POLICY else feedback["reward"]
+        reward = expected if policy in PENDING_POLICIES else feedback["reward"]
         transitions.extend([(decision["order"], selected, True, None), (feedback["order"], applied, False, reward)])
     pending = Counter()
     counts = Counter()
@@ -141,32 +146,32 @@ def check_bandit(selections, policy, scale_ms, window_size=1000, pending_penalty
         if is_selection:
             loads = {load["BackendID"]: load["Count"] for load in event["in_flight"]}
             require(all(loads[b] == pending[b] for b in backend_ids), "Pending reservations disagree with trace order")
-            if policy == PENDING_POLICY:
+            if policy in PENDING_POLICIES:
                 require(list(loads) == list(backend_ids) and len(loads) == len(event["in_flight"])
                         and all(type(n) is int and n >= 0 for n in loads.values()),
                         "Invalid in-flight snapshot")
             decision = event["bandit"]
-            reconstructed = {} if policy == PENDING_POLICY else None
+            reconstructed = {} if policy in PENDING_POLICIES else None
             for arm in decision["arms"]:
                 candidate = arm["backend_id"]
                 count = counts[candidate]
                 observed = count > (1e-12 if policy == "discounted-ucb" else 0)
                 estimate = rewards[candidate] / count if observed else 0
-                if policy == PENDING_POLICY and observed:
+                if policy in PENDING_POLICIES and observed:
                     # Recompute from retained rewards to avoid subtraction cancellation on eviction.
                     estimate = fsum(reward for b, reward in window if b == candidate) / count
-                score = estimate + sqrt(2 * log(max(1, total)) / count) if observed else 0
-                if policy == PENDING_POLICY:
+                score = (estimate if policy == MEAN_PENDING_POLICY else estimate + sqrt(2 * log(max(1, total)) / count)) if observed else 0
+                if policy in PENDING_POLICIES:
                     require(type(arm["observed"]) is bool and arm["effective_count"] == count,
                             "Invalid observed flag or nonintegral count")
                 require(arm["observed"] == observed and isclose(arm["effective_count"], count, rel_tol=1e-9)
                         and isclose(arm["mean_reward"], estimate, abs_tol=1e-11)
                         and isclose(arm["score"], score, abs_tol=1e-11, rel_tol=1e-9),
                         "Recorded score components differ from feedback replay")
-                if policy == PENDING_POLICY:
+                if policy in PENDING_POLICIES:
                     reconstructed[candidate] = score
-            coefficient = pending_penalty if policy == PENDING_POLICY else None
-            require(selection_winner(decision, loads, coefficient, reconstructed) == (backend, decision["reason"]),
+            coefficient = pending_penalty if policy in PENDING_POLICIES else None
+            require(selection_winner(decision, loads, coefficient, reconstructed, mean_only=policy == MEAN_PENDING_POLICY) == (backend, decision["reason"]),
                     "Scores or pending state disagree with the selected backend")
             pending[backend] += 1
         else:
@@ -180,7 +185,7 @@ def check_bandit(selections, policy, scale_ms, window_size=1000, pending_penalty
                 for arm in BACKENDS:
                     counts[arm] *= .99
                     rewards[arm] *= .99
-            elif policy in ("sliding-window-ucb", PENDING_POLICY):
+            elif policy in ("sliding-window-ucb", *PENDING_POLICIES):
                 if len(window) == window_size:
                     expired_arm, expired_reward = window.popleft()
                     counts[expired_arm] -= 1
@@ -194,7 +199,7 @@ def check_bandit(selections, policy, scale_ms, window_size=1000, pending_penalty
 
 
 def replay_settings(meta):
-    if meta["routing_policy"] != PENDING_POLICY:
+    if meta["routing_policy"] not in PENDING_POLICIES:
         return 100, 1000, None
     settings = meta["configuration"]["policy_configuration"]
     penalty = settings["SBR_PROXY_MAB_PENDING_PENALTY"]
@@ -233,7 +238,7 @@ def audit(path):
     config = meta["configuration"]
     settings = config["workload"]
     policy_settings = dict(config["policy_configuration"])
-    if meta["routing_policy"] == PENDING_POLICY:
+    if meta["routing_policy"] in PENDING_POLICIES:
         replay_settings(meta)
         for key in ("SBR_PROXY_MAB_PENDING_PENALTY", "SBR_PROXY_MAB_SW_WINDOW", "SBR_PROXY_MAB_LATENCY_SCALE"):
             policy_settings.pop(key, None)
@@ -302,7 +307,7 @@ def queue_by_burst(selections):
 
 def prior_feedback_mass(policy, feedback, order, boundary, backend="backend-a", window_size=1000):
     history = [(selection, arm) for applied, selection, arm in feedback if applied < order]
-    if policy in ("sliding-window-ucb", PENDING_POLICY):
+    if policy in ("sliding-window-ucb", *PENDING_POLICIES):
         history = history[-window_size:]
     weights = [(selection, .99 ** (len(history) - i - 1) if policy == "discounted-ucb" else 1)
                for i, (selection, arm) in enumerate(history) if arm == backend]
@@ -375,12 +380,12 @@ def summarize(path):
             lower_mean = 0
             for _, selected, _ in rows:
                 decision = selected["bandit"]
-                if decision["reason"] == "maximum_ucb":
+                if decision["reason"] in ("maximum_ucb", "maximum_mean"):
                     by_id = {arm["backend_id"]: arm for arm in decision["arms"] if arm["observed"]}
                     winner = by_id[selected["backend_id"]]["mean_reward"]
                     lower_mean += winner + 1e-12 < max(arm["mean_reward"] for arm in by_id.values())
             result.update({"decision_reasons": dict(Counter(s["reason"] for s in scores)),
-                           ("adjusted_score_overrides_mean_pct" if policy == PENDING_POLICY else "bonus_overrides_mean_pct"): 100 * lower_mean / len(rows),
+                           ("adjusted_score_overrides_mean_pct" if policy in PENDING_POLICIES else "bonus_overrides_mean_pct"): 100 * lower_mean / len(rows),
                            "feedback_age_p95_ms": percentile([r["age_ns"] / 1e6 for r in eligible]),
                            "feedback_after_forward_p95_ms": percentile([
                                (t["bandit_feedback"][1]["feedback"]["age_ns"] - t["request_completed"][1]["duration_ns"]) / 1e6

@@ -723,6 +723,8 @@ class TestReproducibilityAndValidation(unittest.TestCase):
             "ucb1",
             "sliding-window-ucb",
             "sliding-window-ucb-pending",
+            "sliding-window-mean-pending",
+            "full-scan-peak-ewma",
             "discounted-ucb",
         }
         self.assertEqual(SUPPORTED_POLICIES, expected_policies)
@@ -741,6 +743,10 @@ class TestReproducibilityAndValidation(unittest.TestCase):
             "discounted_ucb": "discounted-ucb",
             "d-ucb": "discounted-ucb",
             "d_ucb": "discounted-ucb",
+            "sliding-window-mean-pending": "sliding-window-mean-pending",
+            "sliding_window_mean_pending": "sliding-window-mean-pending",
+            "full-scan-peak-ewma": "full-scan-peak-ewma",
+            "full_scan_peak_ewma": "full-scan-peak-ewma",
             "p2c": "p2c",
             "p2c-peak-ewma": "p2c-peak-ewma",
             "least-requests": "least-requests",

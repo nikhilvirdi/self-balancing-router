@@ -37,6 +37,8 @@ SUPPORTED_POLICIES: Set[str] = {
     "ucb1",
     "sliding-window-ucb",
     "sliding-window-ucb-pending",
+    "sliding-window-mean-pending",
+    "full-scan-peak-ewma",
     "discounted-ucb",
 }
 
@@ -56,6 +58,10 @@ POLICY_NORMALIZATION: Dict[str, str] = {
     "sliding_window_ucb": "sliding-window-ucb",
     "sliding-window-ucb": "sliding-window-ucb",
     "sliding-window-ucb-pending": "sliding-window-ucb-pending",
+    "sliding-window-mean-pending": "sliding-window-mean-pending",
+    "sliding_window_mean_pending": "sliding-window-mean-pending",
+    "full-scan-peak-ewma": "full-scan-peak-ewma",
+    "full_scan_peak_ewma": "full-scan-peak-ewma",
     "sw_ucb": "sliding-window-ucb",
     "sw-ucb": "sliding-window-ucb",
     "discounted_ucb": "discounted-ucb",
