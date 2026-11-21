@@ -20,7 +20,7 @@ import (
 )
 
 func TestBanditTracePreservesSelectionAndFeedback(t *testing.T) {
-	for _, policy := range []config.ProxyPolicy{config.PolicyUCB1, config.PolicySlidingWindowUCB, config.PolicyDiscountedUCB, config.PolicySlidingWindowUCBPending} {
+	for _, policy := range []config.ProxyPolicy{config.PolicyUCB1, config.PolicySlidingWindowUCB, config.PolicyDiscountedUCB, config.PolicySlidingWindowUCBPending, config.PolicySlidingWindowMeanPending} {
 		t.Run(string(policy), func(t *testing.T) {
 			cfg := config.ProxyConfig{Policy: policy, MABLatencyScale: 100 * time.Millisecond, MABSWWindow: 3, MABDiscountFactor: .99, MABPendingPenalty: .05}
 			backends := []Backend{{ID: "a"}, {ID: "b"}}
@@ -48,7 +48,10 @@ func TestBanditTracePreservesSelectionAndFeedback(t *testing.T) {
 					t.Fatalf("step %d selected %+v, want %+v", i, got, want)
 				}
 				reason := "maximum_ucb"
-				if i < len(backends) {
+				if policy == config.PolicySlidingWindowMeanPending {
+					reason = "maximum_mean"
+				}
+				if i < len(backends) || policy == config.PolicySlidingWindowMeanPending && !decision.Arms[len(decision.Arms)-1].Observed {
 					reason = "cold_no_pending"
 				}
 				if decision.Reason != reason || len(decision.Arms) == 0 {
@@ -86,6 +89,9 @@ func TestBanditTracePreservesSelectionAndFeedback(t *testing.T) {
 				}
 			}
 			s, f, c := selection.Event, feedback.Event, completion.Event
+			if policy == config.PolicySlidingWindowMeanPending && (s.Bandit == nil || s.Bandit.ExplorationBonus == nil || *s.Bandit.ExplorationBonus != 0) {
+				t.Fatal("mean-only trace omitted the zero exploration contribution")
+			}
 			if s.Bandit == nil || f.Feedback == nil || s.Bandit.Order != 1 || f.Feedback.Order != 2 ||
 				s.RequestID != f.RequestID || s.RequestID != c.RequestID || !f.Feedback.Applied ||
 				f.Feedback.AgeNS < c.DurationNS || f.Feedback.Reward <= 0 {
@@ -97,7 +103,7 @@ func TestBanditTracePreservesSelectionAndFeedback(t *testing.T) {
 
 func TestBanditTraceEligibleBeforeColdReturn(t *testing.T) {
 	backends := []Backend{{ID: "a"}, {ID: "b", Health: Healthy}, {ID: "c", Health: Unhealthy}}
-	for _, name := range []config.ProxyPolicy{config.PolicyUCB1, config.PolicySlidingWindowUCB, config.PolicyDiscountedUCB, config.PolicySlidingWindowUCBPending} {
+	for _, name := range []config.ProxyPolicy{config.PolicyUCB1, config.PolicySlidingWindowUCB, config.PolicyDiscountedUCB, config.PolicySlidingWindowUCBPending, config.PolicySlidingWindowMeanPending} {
 		t.Run(string(name), func(t *testing.T) {
 			cfg := config.ProxyConfig{Policy: name, MABLatencyScale: time.Second, MABSWWindow: 3, MABDiscountFactor: .99, MABPendingPenalty: .05}
 			policy, err := newRoutingPolicy(cfg, backends, newRequestTracker(backends))
@@ -314,6 +320,13 @@ func BenchmarkBanditTrace(b *testing.B) {
 }
 
 func TestProxyTelemetry(t *testing.T) {
+	for _, name := range []config.ProxyPolicy{config.PolicyFirstEligible, config.PolicySlidingWindowMeanPending, config.PolicyFullScanPeakEWMA} {
+		t.Run(string(name), func(t *testing.T) { testProxyTelemetry(t, name) })
+	}
+}
+
+func testProxyTelemetry(t *testing.T, name config.ProxyPolicy) {
+	t.Helper()
 	ids := make(chan string, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ids <- r.Header.Get(telemetry.RequestHeader)
@@ -336,7 +349,15 @@ func TestProxyTelemetry(t *testing.T) {
 	events := telemetry.NewEvents(slog.New(slog.NewJSONHandler(&log, nil)), 1, "proxy")
 	defer events.Close()
 	metrics := newProxyMetrics(backends)
-	h := instrumentedHandler(registry, firstEligiblePolicy{}, upstreams, tracker, nil, logger, metrics, events, false)
+	cfg, err := config.LoadProxy(func(key string) (string, bool) { return string(name), key == "SBR_PROXY_POLICY" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := newRoutingPolicy(cfg, backends, tracker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := instrumentedHandler(registry, policy, upstreams, tracker, nil, logger, metrics, events, false)
 	var propagated []string
 	for i, path := range []string{"/ok?private=secret", "/overload", "/unavailable"} {
 		if i == 2 {

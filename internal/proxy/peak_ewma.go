@@ -63,13 +63,19 @@ type peakEWMAPolicy struct {
 }
 
 func newPeakEWMAPolicy(cfg config.ProxyConfig, tracker *requestTracker, now time.Time) *peakEWMAPolicy {
+	p := newPeakEWMAState(cfg, tracker, now)
+	p.p2cSampler = newP2CSampler(cfg.P2CSeed)
+	return p
+}
+
+func newPeakEWMAState(cfg config.ProxyConfig, tracker *requestTracker, now time.Time) *peakEWMAPolicy {
 	backends := tracker.Snapshot()
 	latency := make(map[string]*latencyEstimate, len(backends))
 	for _, backend := range backends {
 		latency[backend.BackendID] = &latencyEstimate{assignedAt: now}
 	}
 	return &peakEWMAPolicy{
-		p2cSampler: newP2CSampler(cfg.P2CSeed), tracker: tracker,
+		tracker:    tracker,
 		initialRTT: cfg.PeakEWMAInitialRTT, decay: cfg.PeakEWMADecay, latency: latency,
 	}
 }

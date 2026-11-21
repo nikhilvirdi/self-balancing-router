@@ -33,24 +33,31 @@ func newRoutingPolicy(cfg config.ProxyConfig, backends []Backend, tracker *reque
 			tracker:    tracker,
 			p2cSampler: newP2CSampler(cfg.P2CSeed),
 		}, nil
-	case config.PolicyP2CPeakEWMA:
+	case config.PolicyP2CPeakEWMA, config.PolicyFullScanPeakEWMA:
 		if cfg.PeakEWMADecay <= 0 || cfg.PeakEWMAInitialRTT <= 0 {
 			return nil, fmt.Errorf("peak EWMA decay and initial RTT must be positive")
+		}
+		if cfg.Policy == config.PolicyFullScanPeakEWMA {
+			return &fullScanPeakEWMAPolicy{peakEWMAPolicy: newPeakEWMAState(cfg, tracker, time.Now())}, nil
 		}
 		return newPeakEWMAPolicy(cfg, tracker, time.Now()), nil
 	case config.PolicyUCB1:
 		return newBanditPolicy(backends, cfg.MABLatencyScale, &ucb1Algorithm{tracker: tracker})
-	case config.PolicySlidingWindowUCB, config.PolicySlidingWindowUCBPending:
+	case config.PolicySlidingWindowUCB, config.PolicySlidingWindowUCBPending, config.PolicySlidingWindowMeanPending:
 		if cfg.MABSWWindow <= 0 {
 			return nil, fmt.Errorf("sliding-window UCB window must be positive")
 		}
 		window := &slidingWindowUCB{tracker: tracker, size: cfg.MABSWWindow}
-		if cfg.Policy == config.PolicySlidingWindowUCBPending {
+		if cfg.Policy == config.PolicySlidingWindowUCBPending || cfg.Policy == config.PolicySlidingWindowMeanPending {
 			penalty := cfg.MABPendingPenalty
 			if penalty < 0 || math.IsNaN(penalty) || math.IsInf(penalty, 0) {
 				return nil, fmt.Errorf("pending penalty must be finite and nonnegative")
 			}
-			return newBanditPolicy(backends, cfg.MABLatencyScale, &pendingSlidingWindowUCB{slidingWindowUCB: window, penalty: penalty})
+			pending := &pendingSlidingWindowUCB{slidingWindowUCB: window, penalty: penalty}
+			if cfg.Policy == config.PolicySlidingWindowMeanPending {
+				return newBanditPolicy(backends, cfg.MABLatencyScale, &meanPendingWindow{pendingSlidingWindowUCB: pending})
+			}
+			return newBanditPolicy(backends, cfg.MABLatencyScale, pending)
 		}
 		return newBanditPolicy(backends, cfg.MABLatencyScale, window)
 	case config.PolicyDiscountedUCB:

@@ -34,9 +34,11 @@ func TestConfiguredPolicies(t *testing.T) {
 		{"least requests", "least-requests", []string{"backend-a", "backend-a", "backend-a"}},
 		{"p2c", "p2c", p2c},
 		{"p2c peak ewma", "p2c-peak-ewma", p2c[:1]},
+		{"full scan peak ewma", "full-scan-peak-ewma", []string{"backend-a"}},
 		{"ucb1", "ucb1", []string{"backend-a", "backend-b"}},
 		{"sliding-window UCB", "sliding-window-ucb", []string{"backend-a", "backend-b"}},
 		{"sliding-window UCB pending", "sliding-window-ucb-pending", []string{"backend-a", "backend-b"}},
+		{"sliding-window mean pending", "sliding-window-mean-pending", []string{"backend-a", "backend-b"}},
 		{"discounted UCB", "discounted-ucb", []string{"backend-a", "backend-b"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -153,6 +155,7 @@ var configuredPolicies = []config.ProxyPolicy{
 	config.PolicyFirstEligible, config.PolicyRoundRobin, config.PolicyLeastRequests,
 	config.PolicyP2C, config.PolicyP2CPeakEWMA, config.PolicyUCB1,
 	config.PolicySlidingWindowUCB, config.PolicyDiscountedUCB, config.PolicySlidingWindowUCBPending,
+	config.PolicySlidingWindowMeanPending, config.PolicyFullScanPeakEWMA,
 }
 
 func TestRoundRobinForwarding(t *testing.T) {
@@ -225,6 +228,37 @@ func TestSlidingWindowUCBConcurrentForwarding(t *testing.T) {
 
 func TestPendingWindowConcurrentForwarding(t *testing.T) {
 	testConcurrentPolicyForwarding(t, config.PolicySlidingWindowUCBPending, 23)
+}
+
+func TestMeanPendingConcurrentForwarding(t *testing.T) {
+	testConcurrentPolicyForwarding(t, config.PolicySlidingWindowMeanPending, 23)
+}
+
+func TestFullScanPeakEWMAConcurrentForwarding(t *testing.T) {
+	testConcurrentPolicyForwarding(t, config.PolicyFullScanPeakEWMA, 23)
+}
+
+func TestComparatorBackendCounts(t *testing.T) {
+	for _, policy := range []config.ProxyPolicy{config.PolicySlidingWindowMeanPending, config.PolicyFullScanPeakEWMA} {
+		for _, count := range []int{1, 3, 5} {
+			t.Run(fmt.Sprintf("%s/%d", policy, count), func(t *testing.T) {
+				registry, tracker, proxy, observations := startObservedPolicyProxy(t, policy, 1, identityBackends(t, count)...)
+				for range 2 * count {
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, proxy.URL+"/items", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					response, id := doRequest(t, proxy.Client(), req)
+					if _, ok := registry.Lookup(id); !ok || response.StatusCode != http.StatusOK {
+						t.Fatalf("response = %d %q", response.StatusCode, id)
+					}
+					assertObservation(t, observations, id, http.StatusOK, UpstreamResponse)
+					assertInFlight(t, tracker, id, 0)
+					assertNoObservation(t, observations)
+				}
+			})
+		}
+	}
 }
 
 func TestDiscountedUCBConcurrentForwarding(t *testing.T) {
@@ -358,6 +392,14 @@ func TestP2CEligibilityAndFeedback(t *testing.T) {
 	testLoadAwareEligibilityAndFeedback(t, config.PolicyP2C)
 }
 
+func TestMeanPendingEligibilityAndFeedback(t *testing.T) {
+	testLoadAwareEligibilityAndFeedback(t, config.PolicySlidingWindowMeanPending)
+}
+
+func TestFullScanPeakEWMAEligibilityAndFeedback(t *testing.T) {
+	testLoadAwareEligibilityAndFeedback(t, config.PolicyFullScanPeakEWMA)
+}
+
 func testLoadAwareEligibilityAndFeedback(t *testing.T, policy config.ProxyPolicy) {
 	t.Helper()
 	entered := make(chan struct{})
@@ -437,7 +479,7 @@ func testLoadAwareEligibilityAndFeedback(t *testing.T, policy config.ProxyPolicy
 	assertObservation(t, observations, "backend-a", 0, Canceled)
 	assertInFlight(t, tracker, "backend-a", 0)
 	assertHealth(t, registry, "backend-a", Unhealthy)
-	if policy == config.PolicyP2C {
+	if policy == config.PolicyP2C || policy == config.PolicyFullScanPeakEWMA {
 		setHealth(t, registry, "backend-b", Unhealthy)
 	}
 	setHealth(t, registry, "backend-a", Healthy)

@@ -49,10 +49,11 @@ type BanditPending struct {
 }
 
 type BanditDecision struct {
-	Order    uint64      `json:"order"`
-	Reason   string      `json:"reason"`
-	Arms     []BanditArm `json:"arms"`
-	Eligible []string    `json:"eligible,omitempty"`
+	Order            uint64      `json:"order"`
+	Reason           string      `json:"reason"`
+	Arms             []BanditArm `json:"arms"`
+	Eligible         []string    `json:"eligible,omitempty"`
+	ExplorationBonus *float64    `json:"exploration_bonus,omitempty"`
 }
 
 type BanditFeedback struct {

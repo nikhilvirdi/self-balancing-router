@@ -12,15 +12,17 @@ import (
 type ProxyPolicy string
 
 const (
-	PolicyFirstEligible           ProxyPolicy = "first-eligible"
-	PolicyRoundRobin              ProxyPolicy = "round-robin"
-	PolicyLeastRequests           ProxyPolicy = "least-requests"
-	PolicyP2C                     ProxyPolicy = "p2c"
-	PolicyP2CPeakEWMA             ProxyPolicy = "p2c-peak-ewma"
-	PolicyUCB1                    ProxyPolicy = "ucb1"
-	PolicySlidingWindowUCB        ProxyPolicy = "sliding-window-ucb"
-	PolicyDiscountedUCB           ProxyPolicy = "discounted-ucb"
-	PolicySlidingWindowUCBPending ProxyPolicy = "sliding-window-ucb-pending"
+	PolicyFirstEligible            ProxyPolicy = "first-eligible"
+	PolicyRoundRobin               ProxyPolicy = "round-robin"
+	PolicyLeastRequests            ProxyPolicy = "least-requests"
+	PolicyP2C                      ProxyPolicy = "p2c"
+	PolicyP2CPeakEWMA              ProxyPolicy = "p2c-peak-ewma"
+	PolicyUCB1                     ProxyPolicy = "ucb1"
+	PolicySlidingWindowUCB         ProxyPolicy = "sliding-window-ucb"
+	PolicyDiscountedUCB            ProxyPolicy = "discounted-ucb"
+	PolicySlidingWindowUCBPending  ProxyPolicy = "sliding-window-ucb-pending"
+	PolicySlidingWindowMeanPending ProxyPolicy = "sliding-window-mean-pending"
+	PolicyFullScanPeakEWMA         ProxyPolicy = "full-scan-peak-ewma"
 )
 
 type ProxyConfig struct {
@@ -65,10 +67,10 @@ func LoadProxy(lookupEnv func(string) (string, bool)) (ProxyConfig, error) {
 	if value, ok := lookupEnv("SBR_PROXY_POLICY"); ok {
 		policy := ProxyPolicy(strings.TrimSpace(value))
 		switch policy {
-		case PolicyFirstEligible, PolicyRoundRobin, PolicyLeastRequests, PolicyP2C, PolicyP2CPeakEWMA, PolicyUCB1, PolicySlidingWindowUCB, PolicyDiscountedUCB, PolicySlidingWindowUCBPending:
+		case PolicyFirstEligible, PolicyRoundRobin, PolicyLeastRequests, PolicyP2C, PolicyP2CPeakEWMA, PolicyUCB1, PolicySlidingWindowUCB, PolicyDiscountedUCB, PolicySlidingWindowUCBPending, PolicySlidingWindowMeanPending, PolicyFullScanPeakEWMA:
 			cfg.Policy = policy
 		default:
-			return ProxyConfig{}, fmt.Errorf("invalid SBR_PROXY_POLICY %q: expected %q, %q, %q, %q, %q, %q, %q, %q, or %q", value, PolicyFirstEligible, PolicyRoundRobin, PolicyLeastRequests, PolicyP2C, PolicyP2CPeakEWMA, PolicyUCB1, PolicySlidingWindowUCB, PolicyDiscountedUCB, PolicySlidingWindowUCBPending)
+			return ProxyConfig{}, fmt.Errorf("invalid SBR_PROXY_POLICY %q: expected %q, %q, %q, %q, %q, %q, %q, %q, %q, %q, or %q", value, PolicyFirstEligible, PolicyRoundRobin, PolicyLeastRequests, PolicyP2C, PolicyP2CPeakEWMA, PolicyUCB1, PolicySlidingWindowUCB, PolicyDiscountedUCB, PolicySlidingWindowUCBPending, PolicySlidingWindowMeanPending, PolicyFullScanPeakEWMA)
 		}
 	}
 	if value, ok := lookupEnv("SBR_PROXY_BANDIT_TRACE"); ok {
