@@ -1,0 +1,59 @@
+@startuml
+left to right direction
+
+skinparam backgroundColor white
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 20
+skinparam defaultFontColor #222222
+skinparam shadowing false
+skinparam roundCorner 0
+skinparam ArrowColor #555555
+skinparam ArrowThickness 1
+skinparam nodesep 16
+skinparam ranksep 65
+skinparam padding 8
+skinparam rectangle {
+  BackgroundColor white
+  BorderColor #999999
+  BorderThickness 1
+}
+skinparam note {
+  BackgroundColor #FAFAFA
+  BorderColor #AAAAAA
+  FontSize 17
+}
+skinparam legendBorderColor white
+
+rectangle "Python\n<size:17>Experiment orchestrator</size>" as Python
+rectangle "Clients / k6" as Clients
+
+rectangle "Docker Compose" as Compose {
+  rectangle "Go load balancer\n<size:17>Traditional / MAB policies</size>\n<size:16>Docker container</size>" as Proxy
+
+  together {
+    rectangle "Backend E\n<size:16>Docker container</size>" as E
+    rectangle "Backend D\n<size:16>Docker container</size>" as D
+    rectangle "Backend C\n<size:16>Docker container</size>" as C
+    rectangle "Backend B\n<size:16>Docker container</size>" as B
+    rectangle "Backend A\n<size:16>Docker container</size>" as A
+  }
+
+  Proxy <--> E
+  Proxy <--> D
+  Proxy <--> C
+  Proxy <--> B
+  Proxy <--> A
+
+  note bottom of Proxy
+    Completed requests
+    → rewards → MAB updates
+  end note
+}
+
+Python -[dashed]-> Compose : Configure / deploy
+Clients <--> Proxy : HTTP
+
+legend bottom
+  → Requests     ← Responses     ··· Experiment control
+endlegend
+@enduml
